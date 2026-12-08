@@ -230,6 +230,16 @@ def test_the_probe_is_read_only():
     assert "FOLD_MODEL_ID" in text
     assert "pip show boltz" in text
     assert "nvidia-smi" in text and "sinfo" in text
+    # The weight cache names the version, and is there even when the package
+    # is not importable from the environment being probed -- which is the
+    # normal state of a per-user install. Listing only its SIZE told us a
+    # 7.5 GB cache existed and nothing about which Boltz wrote it.
+    assert "boltz2_conf.ckpt" in text or "boltz2" in text
+    assert "boltz1" in text
+    assert "bin/boltz" in text, "the executable is the quicker tell"
+    # And an environment too old to run this should say so rather than fail
+    # confusingly later.
+    assert "3.8/3.9 reject" in text
     # And degrade gracefully where there is no GPU, which is the normal case
     # on a login node.
     assert "normal" in text

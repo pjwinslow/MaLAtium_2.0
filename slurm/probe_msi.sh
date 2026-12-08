@@ -75,16 +75,25 @@ for py in python python3; do
 done
 if have conda; then
   echo "  conda environments (boltz may live in one of these):"
-  ( conda env list ) 2>&1 | sed 's/^/    /' | head -15
-  echo "  searching them for a boltz package (this can take a moment):"
+  ( conda env list ) 2>&1 | sed 's/^/    /' | head -20
+  echo "  searching them for boltz (package metadata and executable):"
+  hit=0
   for envdir in $(conda env list 2>/dev/null | awk '!/^#/ && NF>1 {print $NF}'); do
-    for p in "$envdir"/lib/python*/site-packages; do
+    [ -d "$envdir" ] || continue
+    # The executable is the quicker tell, and survives an install this
+    # script cannot see into.
+    if [ -x "$envdir/bin/boltz" ]; then
+      echo "    $(basename "$envdir"): has bin/boltz"
+      hit=1
+    fi
+    for p in "$envdir"/lib*/python*/site-packages; do
       [ -d "$p" ] || continue
       for d in "$p"/boltz-*.dist-info "$p"/boltz*.egg-info; do
-        [ -e "$d" ] && echo "    $(basename "$envdir"): $(basename "$d")"
+        [ -e "$d" ] && { echo "    $(basename "$envdir"): $(basename "$d")"; hit=1; }
       done
     done
   done
+  [ "$hit" = 0 ] && echo "    (none found in a conda env)"
 fi
 [ "$found_boltz" = 0 ] && cat <<'EOF'
     Nothing found yet. Boltz is often installed per-user rather than as a
@@ -93,14 +102,36 @@ fi
     and check for a cached weights directory, which names the version:
       ls -la ~/.boltz 2>/dev/null; ls -la "$HOME"/.cache/boltz 2>/dev/null
 EOF
-echo "  weight caches, if any:"
+# The cache names the version, and it is there whether or not the package is
+# findable: Boltz-1 writes boltz1_conf.ckpt, Boltz-2 writes boltz2_conf.ckpt
+# and boltz2_aff.ckpt. A 7.5 GB cache with no importable package is the
+# normal state of an install made from some other environment.
+echo "  weight caches (the checkpoint names give the version):"
+cache_seen=0
 for d in "$HOME/.boltz" "$HOME/.cache/boltz" "/scratch.global/$USER/boltz"; do
-  [ -d "$d" ] && du -sh "$d" 2>/dev/null | sed 's/^/    /'
+  [ -d "$d" ] || continue
+  cache_seen=1
+  echo "    $d  ($(du -sh "$d" 2>/dev/null | cut -f1))"
+  ls -la "$d" 2>/dev/null | awk 'NR>1 {printf "      %s  %s\n", $5, $NF}' | head -20
+  if ls "$d" 2>/dev/null | grep -qi 'boltz2'; then
+    echo "      -> Boltz-2 checkpoints present"
+  elif ls "$d" 2>/dev/null | grep -qi 'boltz1'; then
+    echo "      -> Boltz-1 checkpoints present"
+  fi
 done
+[ "$cache_seen" = 0 ] && echo "    (none)"
 
 say "python environment for this pipeline"
 if have python; then
-  echo "  python: $(python -c 'import sys;print(sys.version.split()[0])' 2>/dev/null) at $(command -v python)"
+  pyver=$(python -c 'import sys;print(sys.version.split()[0])' 2>/dev/null)
+  echo "  python: $pyver at $(command -v python)"
+  python - <<'EOF'
+import sys
+if sys.version_info < (3, 10):
+    print("    WARNING: this pipeline is developed on 3.11 and uses syntax")
+    print("    that 3.8/3.9 reject. Make a 3.11 environment rather than")
+    print("    installing into this one.")
+EOF
   python - <<'EOF' 2>/dev/null
 mods = ("numpy", "torch", "transformers", "huggingface_hub", "prody",
         "biotite", "tmtools", "scipy")
