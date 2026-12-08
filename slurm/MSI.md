@@ -31,6 +31,39 @@ fold there -- `srun` an interactive GPU job, or `sbatch` the array.
 
 ---
 
+## Known-good facts on MSI Agate
+
+Probed 2026-12-08 on `ahl02`. Re-run `slurm/probe_msi.sh` rather than trusting
+this if anything behaves oddly -- a cluster changes under you.
+
+**Branch.** This repository's default branch is an older one
+(`claude/esm-fold2-mpnn-optimization-brhedz`), so a plain `git clone` does
+*not* give you this work. Clone with `-b claude/trusting-rubin-sri1ce`.
+
+**GPU partitions.** `a100-4` and `a100-4-long` (21 nodes, 4x A100),
+`a100-8`/`a100-8-long` (4 nodes, 8x A100), `msigpu`/`msigpu-long` (also 5
+nodes of 4x **H100**), `interactive-gpu`/`preempt-gpu` (L40S, A40), and
+`v100`. Every one of A100/H100/L40S/A40 has at least 40 GB, so **leave
+`FOLD_MODEL_ID` at `Synthyra/ESMFold2-Fast` and `FOLD_CHUNK_SIZE` at 0**:
+the 12.7 GB ESMC-6B backbone is affordable here, unlike on a 16 GB card.
+`a100-4-long` is the one to want for a many-chain run.
+
+**Do not use the `base` conda environment.** It is Python 3.8.3, and this
+pipeline needs 3.10+; installing into it fails later and confusingly.
+
+**Use the `esmfold2` environment.** Python 3.12.14, torch 2.11.0+cu130,
+transformers 4.57.6 -- already right for this pipeline. Check the rest with
+the import loop in step 1 and `pip install` only what is missing, rather than
+building a new environment.
+
+**Boltz-2 is installed**, with its weights already downloaded to
+`~/.boltz` (7.5 GB: `boltz2_conf.ckpt`, `boltz2_aff.ckpt`, `mols.tar`). That
+path is on home, so compute nodes can read it and nothing needs staging. The
+`boltz` executable is not on `PATH` in `base`; find it with the probe, which
+searches every environment `conda env list` reports.
+
+---
+
 ## Step 0: probe the cluster
 
 Before anything is installed, find out what is there:
