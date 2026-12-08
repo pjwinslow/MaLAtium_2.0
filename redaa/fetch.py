@@ -679,6 +679,23 @@ def _count_contacts(
         return 0, None
 
     prot = np.asarray(coords, dtype=np.float64)
+
+    # Drop partner atoms that cannot reach, before the exact test. Only the
+    # minimum distance and which designed residues are close matter, and both
+    # are unchanged by discarding atoms outside the protein's box. A ribosomal
+    # protein against the 23S rRNA is ~300 atoms against 59,338; the box takes
+    # the latter to a couple of thousand, and a 49-chain decomposition spent
+    # about a hundred seconds on exactly this.
+    lo = prot.min(axis=0) - cutoff
+    hi = prot.max(axis=0) + cutoff
+    inside = ((other >= lo).all(axis=1) & (other <= hi).all(axis=1))
+    if inside.any():
+        other = other[inside]
+    # If nothing is in range the full array is kept, because the caller still
+    # reports the closest approach in that case and filtering to an arbitrary
+    # atom would make that number wrong. Contacts are 0 either way, so the
+    # cost falls only on partners that turn out not to touch.
+
     # Chunked so a whole tRNA against a whole subunit does not allocate a
     # several-hundred-megabyte distance matrix.
     per_atom = np.full(len(prot), np.inf)
@@ -692,24 +709,117 @@ def _count_contacts(
     return n_res, float(np.sqrt(per_atom.min()))
 
 
+def _crop_to_shell(
+    lines: list[str], kept_protein_lines: list[str], radius: float
+) -> tuple[list[str], int, int]:
+    """Keep only the residues of *lines* with an atom within *radius*.
+
+    Whole residues, never part of one: a half-kept nucleotide is not a thing
+    the atom-context code or any viewer can make sense of.
+
+    This exists because a partner chain is not always small. A bound tRNA is
+    75 nucleotides and keeping it whole is right; the 23S rRNA is 2961
+    residues and 59,338 atoms, and keeping that whole alongside a 38-residue
+    ribosomal protein produced a 4.7 MB input in which the design target was
+    0.06% of the atoms. Returns ``(lines, n_residues, n_dropped_residues)``.
+    """
+    import numpy as np
+
+    by_res: dict[tuple[int, str], list[str]] = {}
+    for line in lines:
+        try:
+            key = (int(line[22:26]), line[26])
+        except ValueError:
+            continue
+        by_res.setdefault(key, []).append(line)
+
+    prot = np.asarray(
+        [xyz for xyz in (_atom_xyz(l) for l in kept_protein_lines)
+         if xyz is not None],
+        dtype=np.float64,
+    )
+    if not len(prot) or radius <= 0:
+        return lines, len(by_res), 0
+
+    # Bounding-box prefilter. The exact test below is O(partner x protein),
+    # and decomposing a 49-chain assembly runs it a few hundred times; a box
+    # around the protein takes a 2961-residue rRNA down to a hundred-odd
+    # candidates in one vectorised pass.
+    lo_box = prot.min(axis=0) - radius
+    hi_box = prot.max(axis=0) + radius
+
+    kept: list[str] = []
+    n_kept = 0
+    cut2 = radius * radius
+    for key, group in by_res.items():
+        pts = np.asarray(
+            [xyz for xyz in (_atom_xyz(l) for l in group) if xyz is not None],
+            dtype=np.float64,
+        )
+        if not len(pts):
+            continue
+        if ((pts < lo_box).all(axis=0).any()
+                or (pts > hi_box).all(axis=0).any()):
+            continue  # wholly outside the box on some axis
+        close = False
+        for lo in range(0, len(prot), 4096):
+            block = prot[lo : lo + 4096]
+            if (((pts[:, None, :] - block[None, :, :]) ** 2).sum(axis=2)
+                    <= cut2).any():
+                close = True
+                break
+        if close:
+            kept.extend(group)
+            n_kept += 1
+    return kept, n_kept, len(by_res) - n_kept
+
+
 def _partner_candidates(
     text: str,
     chosen_chain: str,
     kept_protein_lines: list[str],
     cutoff: float,
+    grouped: "dict | None" = None,
 ) -> list[tuple[str, str, int, int]]:
     """Other chains that touch the chosen one: ``(chain, kind, n_res, n_contacts)``.
 
     Sorted by contact count, descending -- the first entry is the partner the
     designed chain actually binds.
     """
+    import numpy as np
+
+    # One pass over the text, then a bounding-box filter, then the exact test
+    # only for chains whose box overlaps. Calling _chain_atoms per chain meant
+    # one full scan of the file per chain -- 3.2 s of a 6.2 s preparation on a
+    # 56-chain ribosome, and that preparation runs once per designed chain, so
+    # the decomposition paid it fifty times over. A chain touches a handful of
+    # neighbours, so the exact test is wanted a handful of times.
+    # The caller may already hold the grouping; regrouping once per designed
+    # chain is what made a 49-chain decomposition take minutes.
+    if grouped is None:
+        grouped = _group_chain_atoms(text)
+    prot = np.asarray(
+        [xyz for xyz in (_atom_xyz(l) for l in kept_protein_lines)
+         if xyz is not None],
+        dtype=np.float64,
+    )
+    if not len(prot):
+        return []
+    lo_box = prot.min(axis=0) - cutoff
+    hi_box = prot.max(axis=0) + cutoff
+
     out = []
-    for chain in _all_chain_ids(text):
-        if chain == chosen_chain:
+    for chain, (lines, residues) in grouped.items():
+        if chain == chosen_chain or not residues:
             continue
-        lines, residues = _chain_atoms(text, chain)
-        if not residues:
+        pts = np.asarray(
+            [xyz for xyz in (_atom_xyz(l) for l in lines) if xyz is not None],
+            dtype=np.float64,
+        )
+        if not len(pts):
             continue
+        if (pts.max(axis=0) < lo_box).any() or (pts.min(axis=0) > hi_box).any():
+            continue  # its box cannot reach the chosen chain
         kind = _classify_chain(list(residues.values()))
         n_contacts, _ = _count_contacts(lines, kept_protein_lines, cutoff)
         if not n_contacts:
@@ -719,12 +829,40 @@ def _partner_candidates(
     return out
 
 
+def _group_chain_atoms(
+    text: str,
+) -> "dict[str, tuple[list[str], dict[tuple[int, str], str]]]":
+    """Every chain's usable atom lines and residues, in one pass over *text*."""
+    from .sites import SOLVENT_COMPONENTS
+
+    out: dict[str, tuple[list[str], dict[tuple[int, str], str]]] = {}
+    for line in text.splitlines():
+        if line.startswith("ENDMDL"):
+            break
+        if not line.startswith(("ATOM", "HETATM")):
+            continue
+        if len(line) < 54 or line[16] not in _OK_ALTLOC:
+            continue
+        name = line[17:20].strip().upper()
+        if name == "HOH" or name in SOLVENT_COMPONENTS:
+            continue
+        try:
+            resseq = int(line[22:26])
+        except ValueError:
+            continue
+        lines, residues = out.setdefault(line[21], ([], {}))
+        lines.append(line.rstrip("\n"))
+        residues[(resseq, line[26])] = name
+    return out
+
+
 def _collect_partners(
     text: str,
     chosen_chain: str,
     kept_protein_lines: list[str],
     keep_partners: tuple[str, ...] | None,
     cutoff: float,
+    partner_radius: float = 0.0,
 ) -> tuple[list[str], list[tuple[str, str, int, int, int]], list[str]]:
     """Retain whole partner chains as heteroatom records.
 
@@ -769,6 +907,17 @@ def _collect_partners(
             )
             continue
         kind = _classify_chain(list(residues.values()))
+        n_total = len(residues)
+        if partner_radius > 0:
+            chain_lines, n_shell, n_dropped = _crop_to_shell(
+                chain_lines, kept_protein_lines, partner_radius
+            )
+            if n_dropped:
+                notes.append(
+                    f"partner chain {want} cropped to {n_shell} of {n_total} "
+                    f"residues within {partner_radius:g} A of chain "
+                    f"{chosen_chain}"
+                )
         n_contacts, min_d = _count_contacts(chain_lines, kept_protein_lines, cutoff)
         if not n_contacts:
             far = "" if min_d is None else f" (closest approach {min_d:.1f} A)"
@@ -781,7 +930,10 @@ def _collect_partners(
         # every other field stays in its PDB column.
         for line in chain_lines:
             lines.append("HETATM" + line[6:] if line.startswith("ATOM") else line)
-        kept.append((want, kind, len(residues), len(chain_lines), n_contacts))
+        n_res_kept = len({
+            (l[22:26], l[26]) for l in chain_lines if len(l) > 26
+        })
+        kept.append((want, kind, n_res_kept, len(chain_lines), n_contacts))
 
     # The decisive check for an obligate oligomer: if a retained partner binds
     # some *other* subunit more than this one, a single-chain design can only
@@ -978,6 +1130,7 @@ def prepare(
     keep_ligands: tuple[str, ...] | None = None,
     ligand_contact_cutoff: float = 6.0,
     keep_partners: tuple[str, ...] | None = None,
+    partner_radius: float = 0.0,
     spec: str = "",
 ) -> dict:
     """Write a single-chain, pipeline-ready PDB and report what was dropped.
@@ -1072,7 +1225,8 @@ def prepare(
         text, chosen, lines, keep_ligands, ligand_contact_cutoff
     )
     partner_lines, partners_kept, partner_notes = _collect_partners(
-        text, chosen, lines, keep_partners, ligand_contact_cutoff
+        text, chosen, lines, keep_partners, ligand_contact_cutoff,
+        partner_radius=partner_radius,
     )
 
     # A prepared file is the thing every later stage trusts, and until now it

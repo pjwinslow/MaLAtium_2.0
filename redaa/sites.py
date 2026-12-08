@@ -655,11 +655,18 @@ def resolve_site(
     # meaningless.  Warn loudly rather than refuse: a small domain with a
     # large cofactor genuinely can look like this.
     if positions and len(positions) > max(8, 0.25 * len(poly)):
+        # Whether this matters depends on the policy, which is not known
+        # here: under measure_only a large site is designed like anything
+        # else and only its geometry is judged, so the alphabet still
+        # describes the whole chain. Said conditionally for that reason --
+        # a ribosomal protein is mostly rRNA-binding surface, and claiming
+        # its alphabet was meaningless would be wrong.
         warnings.append(
             f"site covers {len(positions)} of {len(poly)} residues "
-            f"({100.0 * len(positions) / len(poly):.0f}%); with a large "
-            "exempt fraction the reported alphabet size describes only the "
-            "remaining positions"
+            f"({100.0 * len(positions) / len(poly):.0f}%); for any of these "
+            "the policy holds at native identity, the reported alphabet "
+            "size describes only the remaining positions -- the run's "
+            "policy line gives the count actually held"
         )
 
     return ResolvedSite(

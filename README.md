@@ -724,6 +724,66 @@ phi (A503, +56°), against **41 of 73 glycines**. On a fixed backbone there is
 no substitute for Gly at a positive-phi position; there is nothing comparable
 to work around for Ala.
 
+### Many chains: taking an assembly apart
+
+`--decompose` writes one prepared input per protein chain, each carrying its
+own neighbours as context, so the ordinary per-domain search then runs over
+them unchanged:
+
+```bash
+python run_redaa.py --decompose 7k00 --decompose-only --input-dir ./inputs
+SEARCH_MODE=site_aware MPNN_MODEL_TYPE=ligand_mpnn \
+  python run_redaa.py --input-dir ./inputs
+```
+
+Measured on 7K00, the *E. coli* 70S ribosome at 1.98 A: 49 protein chains of
+38-271 residues (median 103), 7 nucleic chains of up to 2961, 309 magnesium
+ions, two structural zincs, 149,338 atoms. Decomposition writes 49 inputs
+totalling 13 MB, each with 626-5832 atoms of context, and every one resolves
+its own derived site.
+
+Two things follow from those numbers.
+
+**A neighbour has to be cropped.** Each protein sees a median of 39
+nucleotides of rRNA within 5 A. Keeping the 23S whole instead gives 59,338
+atoms of context around a 38-residue design target -- the target is 0.06% of
+the atoms, in a 4.7 MB file. `--partner-radius` (default 10 A) keeps only the
+shell: 77 residues and 1,636 atoms, resolving *the same interface, position
+for position*. The shell is deliberately wider than the contact cutoff, or a
+residue just outside it would change which contacts are found.
+
+**Ions are hunted for, not discovered.** `ION_COMPONENTS` is excluded from
+ligand discovery on purpose, since a stray sulfate is not a pocket. But
+magnesium bridges protein-rRNA contacts throughout a ribosome, and zinc is
+structural in several ribosomal proteins -- designing one of those without
+its zinc site describes a protein that does not exist. Decomposition looks
+for ions near each chain specifically: on 7K00 that finds magnesium at 9
+chains and zinc at exactly the 2 that need it.
+
+The assembly is never held in PDB format. At 149,338 atoms it cannot be --
+the format's serial field stops at 99,999 -- and RCSB serves no PDB file for
+these entries at all, only mmCIF. Each chain's prepared input is small, and
+that is the only thing written.
+
+#### What a per-chain run does and does not establish
+
+`describe_limits` prints this beside the results, because nothing in the
+output makes the gap visible on its own:
+
+- it **does** establish that each chain folds to its reference from the
+  reduced alphabet and holds what its interfaces need, and that it was
+  designed against its *real* neighbours, since the cropped rRNA and ions are
+  in MPNN's atom context;
+- it does **not** establish that the chains are mutually compatible. Each is
+  folded alone, and the backbone is fixed, so the assembly's geometry is the
+  reference's by construction rather than by prediction.
+- it does **not** establish that the rRNA still folds around them. The rRNA is
+  rigid context; it is never redesigned or re-predicted.
+
+The honest claim is per-chain: "each of these chains can be written in N
+letters and still present its interface", not "here is a reduced-alphabet
+ribosome".
+
 ### How to judge a site is derived from the site
 
 Every threshold below has a default calibrated on a six-residue catalytic

@@ -70,6 +70,37 @@ def main(argv=None) -> int:
         "and local paths. Written to --input-dir.",
     )
     parser.add_argument(
+        "--decompose",
+        metavar="STRUCTURE",
+        default=None,
+        help="take a many-chain structure apart and write one prepared input "
+        "per protein chain, each with its neighbours (rRNA, touching "
+        "proteins, nearby ions) kept as cropped context. A PDB id, a URL or "
+        "a local .cif/.pdb path. Use for an assembly a folding model cannot "
+        "take whole, such as a ribosome; the ordinary search then runs over "
+        "the chains unchanged. Written to --input-dir.",
+    )
+    parser.add_argument(
+        "--decompose-only",
+        action="store_true",
+        help="with --decompose, write the inputs and exit without searching",
+    )
+    parser.add_argument(
+        "--min-chain-residues",
+        type=int,
+        default=30,
+        help="with --decompose, skip protein chains shorter than this "
+        "(default 30)",
+    )
+    parser.add_argument(
+        "--partner-radius",
+        type=float,
+        default=None,
+        help="with --decompose, keep partner-chain residues within this many "
+        "Angstroms of the designed chain (default 10). A whole rRNA chain is "
+        "thousands of residues; the shell that matters is a hundred.",
+    )
+    parser.add_argument(
         "--fetch-only",
         action="store_true",
         help="with --fetch, prepare the inputs and exit without searching",
@@ -156,6 +187,7 @@ def main(argv=None) -> int:
 
     if args.self_test:
         from tests import (
+            test_assembly,
             test_colab,
             test_fetch,
             test_mpnn,
@@ -173,6 +205,7 @@ def main(argv=None) -> int:
             ("search and chemistry", test_search),
             ("fetching and input prep", test_fetch),
             ("functional sites", test_sites),
+            ("assembly decomposition", test_assembly),
             ("mpnn integration", test_mpnn),
             ("batch scripts", test_slurm),
             ("colab helpers", test_colab),
@@ -272,6 +305,49 @@ def main(argv=None) -> int:
                 "ignored.\n      Set SEARCH_MODE=site_aware or "
                 "SEARCH_MODE=scaffold_then_site to use it.\n"
             )
+
+    if args.decompose:
+        from redaa import assembly as asmmod
+        from redaa import fetch as fetchmod
+
+        print(f"Decomposing {args.decompose} into {cfg.input_pdb_dir}\n")
+        try:
+            parsed = fetchmod.parse_spec(args.decompose)
+            raw = fetchmod.download(
+                parsed, os.path.join(cfg.input_pdb_dir, "_raw")
+            )
+            text = fetchmod.read_structure_text(raw)
+        except (fetchmod.FetchError, ValueError) as exc:
+            print(f"could not read {args.decompose}: {exc}")
+            return 1
+        inv = asmmod.chain_inventory(text)
+        kinds: dict[str, int] = {}
+        for _c, kind, _n in inv:
+            kinds[kind] = kinds.get(kind, 0) + 1
+        print(
+            "chains: "
+            + ", ".join(f"{n} {k}" for k, n in sorted(kinds.items()))
+        )
+        plans = asmmod.decompose(
+            text, cfg.input_pdb_dir,
+            name_prefix=parsed.name,
+            min_residues=args.min_chain_residues,
+            partner_radius=(
+                asmmod.DEFAULT_PARTNER_RADIUS if args.partner_radius is None
+                else args.partner_radius
+            ),
+        )
+        written = [p for p in plans if p.path]
+        if not written:
+            print("\nNo chains could be prepared.")
+            return 1
+        print("\n" + asmmod.describe_plans(written))
+        print("\n" + asmmod.describe_limits(plans))
+        if args.decompose_only:
+            return 0
+        print()
+    elif args.decompose_only:
+        parser.error("--decompose-only requires --decompose")
 
     if args.fetch:
         from redaa.colab import describe_inputs, gather_inputs
