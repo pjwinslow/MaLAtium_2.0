@@ -61,15 +61,27 @@ export OUTPUT_ROOT="${OUTPUT_ROOT:-/scratch.global/$USER/redaa_outputs}"
 export MPNN_REPO="${MPNN_REPO:?set MPNN_REPO to your LigandMPNN checkout}"
 export MPNN_MODEL_TYPE="${MPNN_MODEL_TYPE:-protein_mpnn}"
 
-# ESMFold2-Fast. FOLD_PRECISION=auto asks the GPU: bf16 where supported,
-# fp16 otherwise.
+# The variant decides the VRAM, and nothing else does. ESMFold2-Fast and
+# ESMFold2 load biohub/ESMC-6B, a 6.35 B-parameter backbone that is about
+# 12.7 GB of weights in bf16 before a single activation; ESMFold2-600 and
+# ESMFold2-300 use 0.58 B and 0.33 B (~1.2 and ~0.7 GB) with the same
+# 24-layer folding trunk. On an 80 GB A100 the big backbone is affordable.
+# On anything under ~26 GB it is not: a 489-residue chain cannot fold at any
+# chunk size with it.
 export FOLD_MODEL_ID="${FOLD_MODEL_ID:-Synthyra/ESMFold2-Fast}"
 export FOLD_PRECISION="${FOLD_PRECISION:-auto}"
 export FOLD_STEPS_SCREEN="${FOLD_STEPS_SCREEN:-50}"
 export FOLD_STEPS_FINAL="${FOLD_STEPS_FINAL:-200}"
-# Sequences longer than this are skipped rather than run until they OOM. 1024
-# suits an 80 GB A100; lower it on a smaller card.
+# Sequences longer than this are ATTEMPTED ONCE anyway (FOLD_TRY_OVER_CAP),
+# because this number is an estimate from VRAM and an out-of-memory error is
+# caught and reports the real limit. 1024 suits an 80 GB A100.
 export FOLD_MAX_RESIDUES="${FOLD_MAX_RESIDUES:-1024}"
+export FOLD_TRY_OVER_CAP="${FOLD_TRY_OVER_CAP:-1}"
+# Token-axis chunk for ESMFold2's L^2 operations; the model's default is 64,
+# which it documents as fitting L~2000 on an 80 GB card. 0 leaves it alone,
+# and the engine halves it on any out-of-memory error. Set it only on a
+# smaller card than this script requests.
+export FOLD_CHUNK_SIZE="${FOLD_CHUNK_SIZE:-0}"
 
 # ---------------------------------------------------------------------------
 # Functional site (leave SEARCH_MODE=alphabet_only for a fold-only search)
@@ -84,16 +96,50 @@ export SITE_PRESET="${SITE_PRESET:-}"
 export SITE_SPEC="${SITE_SPEC:-}"
 export SITE_CHAIN="${SITE_CHAIN:-}"
 export SITE_KEEP_LIGANDS="${SITE_KEEP_LIGANDS:-}"
+# Whole chains kept as binding context -- a bound tRNA, an rRNA, a second
+# subunit. Written into the prepared input as heteroatom records, so they are
+# never folded or designed; they define an interface and give LigandMPNN
+# something to design against. --decompose fills this in per chain.
+export SITE_KEEP_PARTNERS="${SITE_KEEP_PARTNERS:-}"
 export SITE_CONTACT_MAX="${SITE_CONTACT_MAX:-0}"
-# exempt: site positions are held at native identity and are not counted as
-# alphabet letters. in_alphabet: their residue types join the alphabet and are
-# protected from pruning. These answer different questions -- see the README.
-export SITE_RESIDUE_POLICY="${SITE_RESIDUE_POLICY:-exempt}"
+
+# The policies, for a reader of this script: "exempt" holds a site position
+# at its native residue and does not count it as an alphabet letter;
+# "in_alphabet" counts its residue type and protects it from pruning;
+# "measure_only" designs the position freely and judges geometry alone. They
+# can be set per role, e.g. "exempt,interface=measure_only".
+#
+# Everything below is derived from the SITE'"'"'S OWN SHAPE when left at
+# "auto", and the run prints each decision with its reason. A named value is
+# kept and reported as yours. Set one only to overrule the derivation: the
+# defaults were calibrated on a six-residue catalytic triad and are wrong for
+# anything much larger, which is why they are no longer the defaults.
+export SITE_RESIDUE_POLICY="${SITE_RESIDUE_POLICY:-auto}"
+export SITE_GATE_ROLES="${SITE_GATE_ROLES:-auto}"
+export SITE_MAX_CB_DEV="${SITE_MAX_CB_DEV:-auto}"
+export SITE_MAX_CB_RMS_DEV="${SITE_MAX_CB_RMS_DEV:-auto}"
+export SITE_REST_MAX_BB_RMSD="${SITE_REST_MAX_BB_RMSD:-auto}"
+export SITE_REST_MAX_LOCAL_RMSD="${SITE_REST_MAX_LOCAL_RMSD:-auto}"
+export SITE_REST_MAX_CB_RMS_DEV="${SITE_REST_MAX_CB_RMS_DEV:-auto}"
 export SITE_GATE="${SITE_GATE:-1}"
 export SITE_MAX_BB_RMSD="${SITE_MAX_BB_RMSD:-1.5}"
 export SITE_MAX_LOCAL_RMSD="${SITE_MAX_LOCAL_RMSD:-1.0}"
-export SITE_MAX_CB_DEV="${SITE_MAX_CB_DEV:-1.5}"
 export SITE_REQUIRE_IDENTITY="${SITE_REQUIRE_IDENTITY:-1}"
+# A held site position keeps its NATIVE residue, so holding one whose type
+# EXCLUDE_AAS bars puts that residue straight back into the protein. Set this
+# to 1 to free those positions instead -- still measured, so the geometry
+# decides whether the substitution survived. Deliberately not derived: it
+# settles a contradiction between two explicit instructions, which is yours
+# to settle. Every freed position is named in the log.
+export SITE_FREE_EXCLUDED="${SITE_FREE_EXCLUDED:-0}"
+
+# ---------------------------------------------------------------------------
+# Alphabet
+# ---------------------------------------------------------------------------
+# START_ALPHABET must not name anything EXCLUDE_AAS bars; the run refuses
+# that combination rather than quietly starting from a letter it may not use.
+export START_ALPHABET="${START_ALPHABET:-AG}"
+export EXCLUDE_AAS="${EXCLUDE_AAS:-}"
 
 # ---------------------------------------------------------------------------
 # Chunking and budgets

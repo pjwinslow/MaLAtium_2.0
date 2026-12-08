@@ -107,10 +107,27 @@ def test_the_array_job_exposes_the_search_modes_and_site_settings():
         "SEARCH_MODE", "SITE_PRESET", "SITE_SPEC", "SITE_RESIDUE_POLICY",
         "SITE_GATE", "SITE_MAX_BB_RMSD", "SITE_MAX_LOCAL_RMSD",
         "SITE_MAX_CB_DEV", "SITE_KEEP_LIGANDS",
+        # Added later than the rest, and the script fell behind by nine
+        # settings before this list caught up with it. Anything the pipeline
+        # reads and a cluster run needs belongs here.
+        "SITE_KEEP_PARTNERS", "SITE_FREE_EXCLUDED", "SITE_GATE_ROLES",
+        "SITE_MAX_CB_RMS_DEV", "SITE_REST_MAX_BB_RMSD",
+        "SITE_REST_MAX_LOCAL_RMSD", "SITE_REST_MAX_CB_RMS_DEV",
+        "FOLD_CHUNK_SIZE", "FOLD_TRY_OVER_CAP",
+        "START_ALPHABET", "EXCLUDE_AAS",
     ):
         assert f"export {name}=" in text, name
-    # Both policies have to be findable by someone reading the script.
-    assert "exempt" in text and "in_alphabet" in text
+    # All three policies have to be findable by someone reading the script.
+    for policy in ("exempt", "in_alphabet", "measure_only"):
+        assert policy in text, policy
+    # The derivable ones default to "auto", or the script would pin them off
+    # exactly as the notebook's settings cell silently did.
+    for name in ("SITE_RESIDUE_POLICY", "SITE_GATE_ROLES", "SITE_MAX_CB_DEV",
+                 "SITE_MAX_CB_RMS_DEV"):
+        assert f'export {name}="${{{name}:-auto}}"' in text, name
+    # And the backbone/VRAM trade has to be written down where the variant is
+    # chosen, since that is what decides whether a long chain folds at all.
+    assert "12.7 GB" in text, "the backbone cost is not stated"
 
 
 def test_the_array_job_checks_its_settings_before_loading_models():
@@ -180,6 +197,42 @@ def test_prepare_does_not_guess_the_torch_build():
     assert "index-url" in text
     # It checks rather than installs.
     assert "torch is not importable" in text
+
+
+def test_the_msi_guide_covers_what_the_probe_decides():
+    """The guide has to name what the probe is for, or it is just prose."""
+    path = os.path.join(REPO_ROOT, "slurm", "MSI.md")
+    assert os.path.isfile(path), "slurm/MSI.md is missing"
+    text = _read(path)
+    # The three ways to drive it, including the one worth wanting.
+    assert "login node" in text
+    assert "claude-code" in text or "claude code" in text.lower()
+    # The two things the probe exists to settle.
+    assert "FOLD_MODEL_ID" in text and "12.7 GB" in text
+    assert "pip show boltz" in text
+    # Preflight before the array, which is what keeps a queue wait from being
+    # spent on a broken integration.
+    assert "--preflight" in text
+    assert "Do not submit the array until it has passed once" in text
+    # And the decomposition path for an assembly.
+    assert "--decompose" in text
+
+
+def test_the_probe_is_read_only():
+    """It runs before anything is set up, so it must not change anything."""
+    path = os.path.join(REPO_ROOT, "slurm", "probe_msi.sh")
+    assert os.path.isfile(path), "slurm/probe_msi.sh is missing"
+    text = _read(path)
+    for forbidden in ("pip install", "conda create", "sbatch", "rm -rf",
+                      "git clone", "curl -o", "wget "):
+        assert forbidden not in text, f"the probe must not {forbidden!r}"
+    # It has to report the things that decide settings.
+    assert "FOLD_MODEL_ID" in text
+    assert "pip show boltz" in text
+    assert "nvidia-smi" in text and "sinfo" in text
+    # And degrade gracefully where there is no GPU, which is the normal case
+    # on a login node.
+    assert "normal" in text
 
 
 def main():
